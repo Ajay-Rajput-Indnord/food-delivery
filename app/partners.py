@@ -9,6 +9,8 @@ class Partner:
     name: str
     status: str = "pending_documents"
     documents: dict[str, str] = field(default_factory=dict)
+    online: bool = False
+    rejection_reason: str | None = None
 
 
 class PartnerStore:
@@ -30,5 +32,25 @@ class PartnerStore:
 
     def add_document(self, p: Partner, kind: str, reference: str) -> None:
         p.documents[kind] = reference
-        if all(k in p.documents for k in self.REQUIRED_DOCS):
+        if p.status in ("pending_documents", "rejected") and all(k in p.documents for k in self.REQUIRED_DOCS):
             p.status = "pending_review"
+            p.rejection_reason = None
+
+    def approve(self, p: Partner) -> None:
+        if p.status != "pending_review":
+            raise ValueError(p.status)
+        p.status = "approved"
+
+    def reject(self, p: Partner, reason: str) -> None:
+        if p.status != "pending_review":
+            raise ValueError(p.status)
+        p.status = "rejected"
+        p.rejection_reason = reason
+
+    def go_online(self, p: Partner) -> None:
+        if p.status != "approved":
+            raise PermissionError(p.status)
+        p.online = True
+
+    def go_offline(self, p: Partner) -> None:
+        p.online = False
