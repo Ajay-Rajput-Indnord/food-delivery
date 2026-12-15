@@ -137,7 +137,8 @@ def create_app(ops_admin_token: str | None = None) -> FastAPI:
         if p is None:
             raise HTTPException(404, "partner_not_found")
         return p
-    app.state.otp = OtpService()
+    app.state.otp = OtpService()  # delivery partners
+    app.state.customer_otp = OtpService()
     app.state.partners = PartnerStore()
     app.state.restaurants = RestaurantStore()
     app.state.outlets = OutletStore()
@@ -164,6 +165,21 @@ def create_app(ops_admin_token: str | None = None) -> FastAPI:
         if app.state.partners.mobile_taken(body.mobile):
             raise HTTPException(409, "mobile_already_registered")
         return _public(app.state.partners.create(body.mobile, body.name))
+
+    @app.post("/customers/otp/request", status_code=202)
+    def request_customer_otp(body: OtpRequest):
+        try:
+            app.state.customer_otp.request(body.mobile)  # sent via SMS provider; never returned
+        except OtpError as e:
+            raise HTTPException(e.status, e.code)
+        return {"status": "sent"}
+
+    @app.post("/customers/otp/verify")
+    def verify_customer_otp(body: OtpVerify):
+        try:
+            return {"verification_token": app.state.customer_otp.verify(body.mobile, body.otp)}
+        except OtpError as e:
+            raise HTTPException(e.status, e.code)
 
     @app.post("/partners/{partner_id}/documents", status_code=201)
     def upload_document(partner_id: str, body: DocumentUpload):
