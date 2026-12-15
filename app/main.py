@@ -3,10 +3,11 @@ import secrets
 from typing import Literal
 
 from fastapi import Depends, FastAPI, Header, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.otp import OtpError, OtpService
 from app.partners import PartnerStore
+from app.restaurants import BankAccount, RestaurantStore
 
 
 class OtpRequest(BaseModel):
@@ -31,6 +32,32 @@ class DocumentUpload(BaseModel):
 
 class RejectRequest(BaseModel):
     reason: str
+
+
+class BankAccountIn(BaseModel):
+    holder_name: str = Field(min_length=1)
+    account_number: str = Field(pattern=r"^\d{9,18}$")
+    ifsc: str = Field(pattern=r"^[A-Z]{4}0[A-Z0-9]{6}$")
+
+
+class RestaurantCreate(BaseModel):
+    legal_name: str = Field(min_length=1)
+    fssai_licence: str = Field(pattern=r"^\d{14}$")  # FSSAI licence numbers are 14 digits
+    bank_account: BankAccountIn
+
+
+def _restaurant_public(r):
+    # Never echo the full account number back.
+    return {
+        "id": r.id,
+        "legal_name": r.legal_name,
+        "fssai_licence": r.fssai_licence,
+        "bank_account": {
+            "holder_name": r.bank_account.holder_name,
+            "account_number_last4": r.bank_account.account_number[-4:],
+            "ifsc": r.bank_account.ifsc,
+        },
+    }
 
 
 def _public(p):
@@ -62,6 +89,7 @@ def create_app(ops_admin_token: str | None = None) -> FastAPI:
         return p
     app.state.otp = OtpService()
     app.state.partners = PartnerStore()
+    app.state.restaurants = RestaurantStore()
 
     @app.post("/partners/otp/request", status_code=202)
     def request_otp(body: OtpRequest):
@@ -133,6 +161,21 @@ def create_app(ops_admin_token: str | None = None) -> FastAPI:
         p = _partner_or_404(partner_id)
         app.state.partners.go_offline(p)
         return _public(p)
+
+    @app.post("/ops/restaurants", status_code=201, dependencies=[Depends(require_ops_admin)])
+    def create_restaurant(body: RestaurantCreate):
+        store = app.state.restaurants
+        if store.fssai_taken(body.fssai_licence):
+            raise HTTPException(409, "fssai_already_registered")
+        r = store.create(body.legal_name.strip(), body.fssai_licence, BankAccount(**body.bank_account.model_dump()))
+        return _restaurant_public(r)
+
+    @app.get("/ops/restaurants/{restaurant_id}", dependencies=[Depends(require_ops_admin)])
+    def get_restaurant(restaurant_id: str):
+        r = app.state.restaurants.get(restaurant_id)
+        if r is None:
+            raise HTTPException(404, "restaurant_not_found")
+        return _restaurant_public(r)
 
     return app
 
