@@ -32,3 +32,26 @@ class RestaurantStore:
 
     def get(self, restaurant_id: str) -> RestaurantPartner | None:
         return self._by_id.get(restaurant_id)
+
+
+@dataclass
+class Outlet:
+    id: str
+    restaurant_id: str
+    profile: dict  # validated outlet profile (see OutletIn in app.main)
+
+
+class OutletStore:
+    def __init__(self):
+        self._by_id: dict[str, Outlet] = {}
+
+    def save(self, restaurant_id: str, profile: dict, outlet_id: str | None = None) -> Outlet:
+        o = Outlet(outlet_id or uuid.uuid4().hex, restaurant_id, profile)
+        self._by_id[o.id] = o
+        return o
+
+    def get(self, outlet_id: str) -> Outlet | None:
+        return self._by_id.get(outlet_id)
+
+    def list_for(self, restaurant_id: str) -> list[Outlet]:
+        return [o for o in self._by_id.values() if o.restaurant_id == restaurant_id]

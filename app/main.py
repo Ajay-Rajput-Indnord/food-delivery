@@ -3,11 +3,11 @@ import secrets
 from typing import Literal
 
 from fastapi import Depends, FastAPI, Header, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.otp import OtpError, OtpService
 from app.partners import PartnerStore
-from app.restaurants import BankAccount, RestaurantStore
+from app.restaurants import BankAccount, OutletStore, RestaurantStore
 
 
 class OtpRequest(BaseModel):
@@ -44,6 +44,56 @@ class RestaurantCreate(BaseModel):
     legal_name: str = Field(min_length=1)
     fssai_licence: str = Field(pattern=r"^\d{14}$")  # FSSAI licence numbers are 14 digits
     bank_account: BankAccountIn
+
+
+WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+_HHMM = r"^([01]\d|2[0-3]):[0-5]\d$"
+
+
+class GeoPoint(BaseModel):
+    lat: float = Field(ge=-90, le=90)
+    lng: float = Field(ge=-180, le=180)
+
+
+class TimeWindow(BaseModel):
+    open: str = Field(pattern=_HHMM)
+    close: str = Field(pattern=_HHMM)
+
+    @model_validator(mode="after")
+    def _ordered(self):
+        if self.open >= self.close:
+            raise ValueError("open must be before close")
+        return self
+
+
+class OutletIn(BaseModel):
+    name: str = Field(min_length=1)
+    address: str = Field(min_length=1)
+    geo_point: GeoPoint
+    cuisine_tags: list[str] = Field(min_length=1)
+    # weekday -> windows; a missing or empty day means closed
+    opening_hours: dict[str, list[TimeWindow]]
+    avg_prep_minutes: int = Field(ge=5, le=60)
+
+    @field_validator("opening_hours")
+    @classmethod
+    def _weekdays(cls, v):
+        bad = set(v) - set(WEEKDAYS)
+        if bad:
+            raise ValueError(f"unknown weekday keys: {sorted(bad)}")
+        return v
+
+    @field_validator("cuisine_tags")
+    @classmethod
+    def _tags(cls, v):
+        tags = [t.strip().lower() for t in v]
+        if any(not t for t in tags):
+            raise ValueError("blank cuisine tag")
+        return sorted(set(tags))
+
+
+def _outlet_public(o):
+    return {"id": o.id, "restaurant_id": o.restaurant_id, **o.profile}
 
 
 def _restaurant_public(r):
@@ -90,6 +140,7 @@ def create_app(ops_admin_token: str | None = None) -> FastAPI:
     app.state.otp = OtpService()
     app.state.partners = PartnerStore()
     app.state.restaurants = RestaurantStore()
+    app.state.outlets = OutletStore()
 
     @app.post("/partners/otp/request", status_code=202)
     def request_otp(body: OtpRequest):
@@ -176,6 +227,37 @@ def create_app(ops_admin_token: str | None = None) -> FastAPI:
         if r is None:
             raise HTTPException(404, "restaurant_not_found")
         return _restaurant_public(r)
+
+    def _restaurant_or_404(restaurant_id: str):
+        if app.state.restaurants.get(restaurant_id) is None:
+            raise HTTPException(404, "restaurant_not_found")
+
+    def _outlet_or_404(restaurant_id: str, outlet_id: str):
+        o = app.state.outlets.get(outlet_id)
+        if o is None or o.restaurant_id != restaurant_id:
+            raise HTTPException(404, "outlet_not_found")
+        return o
+
+    @app.post("/ops/restaurants/{restaurant_id}/outlets", status_code=201, dependencies=[Depends(require_ops_admin)])
+    def create_outlet(restaurant_id: str, body: OutletIn):
+        _restaurant_or_404(restaurant_id)
+        return _outlet_public(app.state.outlets.save(restaurant_id, body.model_dump()))
+
+    @app.put("/ops/restaurants/{restaurant_id}/outlets/{outlet_id}", dependencies=[Depends(require_ops_admin)])
+    def update_outlet(restaurant_id: str, outlet_id: str, body: OutletIn):
+        _restaurant_or_404(restaurant_id)
+        _outlet_or_404(restaurant_id, outlet_id)
+        return _outlet_public(app.state.outlets.save(restaurant_id, body.model_dump(), outlet_id))
+
+    @app.get("/ops/restaurants/{restaurant_id}/outlets/{outlet_id}", dependencies=[Depends(require_ops_admin)])
+    def get_outlet(restaurant_id: str, outlet_id: str):
+        _restaurant_or_404(restaurant_id)
+        return _outlet_public(_outlet_or_404(restaurant_id, outlet_id))
+
+    @app.get("/ops/restaurants/{restaurant_id}/outlets", dependencies=[Depends(require_ops_admin)])
+    def list_outlets(restaurant_id: str):
+        _restaurant_or_404(restaurant_id)
+        return [_outlet_public(o) for o in app.state.outlets.list_for(restaurant_id)]
 
     return app
 
