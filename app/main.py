@@ -1,14 +1,16 @@
 import os
 import secrets
+from decimal import Decimal
 from typing import Literal
 
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.addresses import AddressStore
 from app.customers import AuthError, CustomerStore
 from app.otp import OtpError, OtpService
 from app.partners import PartnerStore
+from app.payments import CodPolicy
 from app.restaurants import BankAccount, OutletStore, RestaurantStore
 
 
@@ -30,6 +32,10 @@ class RegisterRequest(BaseModel):
 class DocumentUpload(BaseModel):
     kind: Literal["id", "vehicle"]
     reference: str
+
+
+class CodToggle(BaseModel):
+    enabled: bool
 
 
 class RejectRequest(BaseModel):
@@ -177,6 +183,7 @@ def create_app(ops_admin_token: str | None = None) -> FastAPI:
     app.state.partners = PartnerStore()
     app.state.restaurants = RestaurantStore()
     app.state.outlets = OutletStore()
+    app.state.cod = CodPolicy()
 
     @app.post("/partners/otp/request", status_code=202)
     def request_otp(body: OtpRequest):
@@ -376,6 +383,20 @@ def create_app(ops_admin_token: str | None = None) -> FastAPI:
     def list_outlets(restaurant_id: str):
         _restaurant_or_404(restaurant_id)
         return [_outlet_public(o) for o in app.state.outlets.list_for(restaurant_id)]
+
+    @app.get("/payments/options")
+    def payment_options(zone_id: str, order_value: Decimal = Query(ge=0), customer=Depends(current_customer)):
+        return {"methods": app.state.cod.methods(zone_id, customer.id, order_value)}
+
+    @app.put("/ops/zones/{zone_id}/cod", dependencies=[Depends(require_ops_admin)])
+    def set_zone_cod(zone_id: str, body: CodToggle):
+        app.state.cod.set_zone_enabled(zone_id, body.enabled)
+        return {"zone_id": zone_id, "cod_enabled": body.enabled}
+
+    @app.post("/ops/customers/{customer_id}/cod-rejections", status_code=201, dependencies=[Depends(require_ops_admin)])
+    def record_cod_rejection(customer_id: str):
+        app.state.cod.record_rejection(customer_id)
+        return {"customer_id": customer_id, "recent_cod_rejections": app.state.cod.recent_rejections(customer_id)}
 
     return app
 
